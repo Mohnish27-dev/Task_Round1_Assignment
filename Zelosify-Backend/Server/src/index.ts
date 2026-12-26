@@ -1,3 +1,6 @@
+// Load .env before any module below reads it
+import "dotenv/config";
+
 // Core Express and Node.js libraries
 import express from "express";
 import dotenv from "dotenv";
@@ -19,6 +22,14 @@ import authRoutes from "./routers/auth/authRoute.js";
 import awsRouter from "./routers/aws/awsRoute.js";
 import vendorRoutes from "./routers/vendor/vendorRoutes.js";
 import hiringManagerRoutes from "./routers/hiring/hiringManagerRoutes.js";
+import {
+  managerHiringRoutes,
+  vendorHiringRoutes,
+} from "./routers/hiring/contractHiringRoutes.js";
+
+// Background storage and evaluation of submitted profiles
+import { startFileTransfers } from "./services/fileTransfer.js";
+import { startRecommendations } from "./services/recommendationQueue.js";
 
 // Load environment variables from .env file
 dotenv.config();
@@ -82,6 +93,13 @@ async function startServer() {
     // Hiring manager routes
     app.use("/api/v1/hiring-manager", hiringManagerRoutes);
 
+    // Contract hiring: openings, profiles and recommendations
+    app.use(["/api/vendor", "/api/v1/vendor"], vendorHiringRoutes);
+    app.use(
+      ["/api/hiring-manager", "/api/v1/hiring-manager"],
+      managerHiringRoutes
+    );
+
     // Request debugging middleware - logs all incoming requests
     app.use((req, _, next) => {
       console.log("[Server] Incoming request:", {
@@ -121,6 +139,12 @@ async function startServer() {
     app.listen(PORT, () => {
       console.log(`Server running on port ${PORT}...`);
     });
+
+    // Copy submitted files to S3
+    startFileTransfers();
+
+    // Set RECOMMENDATION_WORKER=off to run the API without the queue
+    if (process.env.RECOMMENDATION_WORKER !== "off") startRecommendations();
   } catch (error) {
     // Handle server initialization errors
     console.error("Error during server initialization:", error);
