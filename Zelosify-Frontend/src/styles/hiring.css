@@ -1,0 +1,15 @@
+/* Contract hiring pages only. The shared stylesheet sets one size and weight on every element. */
+.hiring {
+  font-family: ui-sans-serif, system-ui, "Segoe UI", Roboto, sans-serif;
+  font-weight: 400;
+}
+
+:where(.hiring) * {
+  font-size: inherit;
+  font-weight: inherit;
+}
+
+.hiring :focus-visible {
+  outline: 2px solid #6366f1;
+  outline-offset: 3px;
+}
