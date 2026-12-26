@@ -32,6 +32,8 @@ model User {
 
   // Relation to tenant
   tenant          Tenants?     @relation(fields: [tenantId], references: [tenantId])
+  managedOpenings Opening[]
+  uploads         hiringProfile[]
 
   @@unique([email, provider])
   @@index([tenantId])
@@ -44,6 +46,7 @@ model Tenants {
   updatedAt           DateTime  @updatedAt
 
   users               User[]
+  openings            Opening[]
 }
 
 enum AuthProvider {
@@ -62,4 +65,91 @@ enum Role {
   PROCUREMENT_MANAGER
   RESOURCE_MANAGER
   VENDOR_MANAGER
+}
+
+enum OpeningStatus {
+  OPEN
+  CLOSED
+  ON_HOLD
+}
+
+enum ProfileStatus {
+  SUBMITTED
+  SHORTLISTED
+  REJECTED
+}
+
+enum RecommendationState {
+  PENDING
+  PROCESSING
+  COMPLETED
+  FAILED
+}
+
+model Opening {
+  id                     String        @id @default(uuid())
+  tenantId               String
+  title                  String
+  description            String?
+  location               String?
+  contractType           String?
+  hiringManagerId        String
+  experienceMin          Int
+  experienceMax          Int?
+  requiredSkills         String[]
+  postedDate             DateTime      @default(now())
+  expectedCompletionDate DateTime?
+  actionDate             DateTime?
+  status                 OpeningStatus @default(OPEN)
+  tenant                 Tenants       @relation(fields: [tenantId], references: [tenantId])
+  hiringManager          User          @relation(fields: [hiringManagerId], references: [id])
+  hiringProfiles         hiringProfile[]
+
+  @@index([tenantId, status, postedDate, id])
+  @@index([tenantId, hiringManagerId, postedDate, id])
+}
+
+model hiringProfile {
+  id                       Int                 @id @default(autoincrement())
+  openingId                String
+  s3Key                    String              @unique
+  fileName                 String
+  uploadedBy               String
+  submittedAt              DateTime            @default(now())
+  status                   ProfileStatus       @default(SUBMITTED)
+  shortlistedBy            String?
+  shortlistedAt            DateTime?
+  rejectedBy               String?
+  rejectedAt               DateTime?
+  recommended              Boolean?
+  recommendationScore      Float?
+  recommendationReason     String?
+  recommendationLatencyMs  Int?
+  recommendationVersion    String?
+  recommendationConfidence Float?
+  recommendedAt            DateTime?
+  recommendationState      RecommendationState @default(PENDING)
+  recommendationMetadata   Json?
+  recommendationAttempts   Int                 @default(0)
+  nextAttemptAt            DateTime?
+  claimedAt                DateTime?
+  isDeleted                Boolean             @default(false)
+  opening                  Opening             @relation(fields: [openingId], references: [id])
+  uploader                 User                @relation(fields: [uploadedBy], references: [id])
+  stagedFile               StagedFile?
+
+  @@index([openingId, isDeleted, submittedAt, id])
+  @@index([openingId, uploadedBy, isDeleted])
+  @@index([recommended])
+  @@index([recommendationState, isDeleted, claimedAt, id])
+}
+
+/// A submitted file on its way to S3. The row is removed once S3 has it.
+model StagedFile {
+  profileId     Int           @id
+  content       Bytes
+  nextAttemptAt DateTime      @default(now())
+  profile       hiringProfile @relation(fields: [profileId], references: [id], onDelete: Cascade)
+
+  @@index([nextAttemptAt])
 }
