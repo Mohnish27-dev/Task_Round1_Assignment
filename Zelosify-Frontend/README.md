@@ -1,36 +1,29 @@
-This is a [Next.js](https://nextjs.org) project bootstrapped with [`create-next-app`](https://github.com/vercel/next.js/tree/canary/packages/create-next-app).
+# Zelosify contract hiring frontend
 
-## Getting Started
+Run the backend and provision accounts as described in the [repository setup](../README.md). This app uses Next.js, React and Redux Toolkit. Use Node 22.15 or later for the Node test runner.
 
-First, run the development server:
-
-```bash
+```sh
+npm ci
 npm run dev
-# or
-yarn dev
-# or
-pnpm dev
-# or
-bun dev
 ```
 
-Open [http://localhost:3000](http://localhost:3000) with your browser to see the result.
+Open [localhost:5173](http://localhost:5173/login). Sign in with your assigned credentials and the code from your authenticator app. Vendors land on `/vendor/openings` and hiring managers on `/hiring-manager/openings`. The account menu includes sign out.
 
-You can start editing the page by modifying `app/page.js`. The page auto-updates as you edit the file.
+Set `NEXT_PUBLIC_BACKEND_URL=http://localhost:5000/api/v1` in `.env` before starting or building, as in the setup guide. Use the same hostname for the app and API so the HTTP-only session cookie reaches both. The API accepts requests from `http://localhost:5173` only. Keep credentials and storage configuration on the backend.
 
-This project uses [`next/font`](https://nextjs.org/docs/app/building-your-application/optimizing/fonts) to automatically optimize and load [Geist](https://vercel.com/font), a new font family for Vercel.
+## Verification
 
-## Learn More
+```sh
+npm test
+npm run build
+npm start
+```
 
-To learn more about Next.js, take a look at the following resources:
+The tests cover session validation, stale requests, duplicate loads and multipart submission with a mocked HTTP client. The production server runs on port 5173. Stop the development server before starting production.
 
-- [Next.js Documentation](https://nextjs.org/docs) - learn about Next.js features and API.
-- [Learn Next.js](https://nextjs.org/learn) - an interactive Next.js tutorial.
+## Using the workspace
 
-You can check out [the Next.js GitHub repository](https://github.com/vercel/next.js) - your feedback and contributions are welcome!
-
-## Deploy on Vercel
-
-The easiest way to deploy your Next.js app is to use the [Vercel Platform](https://vercel.com/new?utm_medium=default-template&filter=next.js&utm_source=create-next-app&utm_campaign=create-next-app-readme) from the creators of Next.js.
-
-Check out our [Next.js deployment documentation](https://nextjs.org/docs/app/building-your-application/deploying) for more details.
+- Vendors can search by title or location, open a role and submit up to five PDF or PPTX files per batch, each at most 5 MiB. Pending submissions can be deleted.
+- Managers can review their openings and preview files. The list refreshes while recommendations are processing. The backend provides the badge, score, confidence, explanation and processing time. If processing fails, the profile stays available for manual review.
+- PDFs use the browser's PDF viewer. PowerPoint previews show extracted slide text. Files are retrieved through the backend.
+- A list with over 50 loaded rows renders only the visible rows and a small buffer. The API paginates longer lists.

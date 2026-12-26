@@ -1,91 +1,93 @@
-# Zelosify-Backend
+# Zelosify backend: contract hiring
 
-## Getting started
+Express, Prisma and PostgreSQL, with Keycloak for identity and S3 for files. For installation, follow the [repository setup](../README.md#local-setup). Run the commands below from `Server`.
 
-To make it easy for you to get started with GitLab, here's a list of recommended next steps.
-
-Already a pro? Just edit this README.md and make it your own. Want to make it easy? [Use the template at the bottom](#editing-this-readme)!
-
-## Add your files
-
-- [ ] [Create](https://docs.gitlab.com/ee/user/project/repository/web_editor.html#create-a-file) or [upload](https://docs.gitlab.com/ee/user/project/repository/web_editor.html#upload-a-file) files
-- [ ] [Add files using the command line](https://docs.gitlab.com/ee/gitlab-basics/add-file.html#add-a-file-using-the-command-line) or push an existing Git repository with the following command:
+## How a recommendation is made
 
 ```
-cd existing_repo
-git remote add origin https://gitlab.com/zelosify1/zelosify-backend.git
-git branch -M main
-git push -uf origin main
+Vendor upload -> profile rows and file contents committed together (PENDING)
+                    |                        |
+                    |          File transfer (src/services/fileTransfer.ts) copies each file to S3
+                    |
+Recommendation queue (src/services/recommendationQueue.ts)   lease, deadline, retry, persist
+  -> Agent orchestrator (src/recommendation/index.ts)        state, tool dispatch, decision policy
+       -> LLM core (groq.ts)                                 tool calling, plan validation, retry
+       -> Tools: parse_resume, normalize_skills, extract_features (resume.ts, pdf.ts, pptx.ts)
+                 match, score (scoring.ts)                   deterministic
+                 explain                                     the model's reason and confidence
 ```
 
-## Integrate with your tools
+- **The model chooses the tools.** It sees the opening's requirements and that a file exists. It can request one tool or a whole chain per turn. The server rejects plans with unknown, repeated or missing dependencies and asks once for a corrected plan.
+- **Tools run on private state.** The model never supplies file keys, features or score inputs, so it cannot alter them. The orchestrator passes the validated feature vector to `match`, and the match components to `score`. The model sees each result and writes its explanation from it.
+- **Resume text never reaches the model.** Parsing reduces a file to years, a city and terms from a fixed vocabulary plus the opening's required skills. Lines addressed to an evaluator are dropped first. Names, contact details and free text stay on the server.
+- **Scoring is code.** `0.5 * skills + 0.3 * experience + 0.2 * location`. From 0.75 a profile is recommended, from 0.5 borderline, and below that not recommended. Results are rounded to 12 decimals first, so binary rounding cannot move a score across a threshold.
+- **Each write is complete or absent.** The score, reason, confidence, latency, token usage and tool trace are saved in one update, and only by the worker that holds the lease.
 
-- [ ] [Set up project integrations](https://gitlab.com/zelosify/zelosify-backend/-/settings/integrations)
+### Failures and retries
 
-## Collaborate with your team
+An upload does not wait for S3. The files are committed to PostgreSQL with their profiles, copied to S3 in the background, and then removed from the database. If S3 is slow or unavailable, the copy is repeated every 30 seconds, and previews and recommendations read the database copy until it succeeds.
 
-- [ ] [Invite team members and collaborators](https://docs.gitlab.com/ee/user/project/members/)
-- [ ] [Create a new merge request](https://docs.gitlab.com/ee/user/project/merge_requests/creating_merge_requests.html)
-- [ ] [Automatically close issues from merge requests](https://docs.gitlab.com/ee/user/project/issues/managing_issues.html#closing-issues-automatically)
-- [ ] [Enable merge request approvals](https://docs.gitlab.com/ee/user/project/merge_requests/approvals/)
-- [ ] [Set auto-merge](https://docs.gitlab.com/ee/user/project/merge_requests/merge_when_pipeline_succeeds.html)
+Each attempt has 1500 ms for parsing, the Groq calls and scoring. The time starts once the file is loaded. A new submission loads from the database in milliseconds, and a re-run loads from S3. The log reports the load time separately as `profile.loaded`. Provider or storage outages, timeouts and malformed replies return the profile to the queue with a growing delay. After six attempts, or at once for an unreadable file or a rejected API key, the profile is marked `FAILED` and managers are asked to review it manually. A rate limit is different, because it applies to the whole account. The queue pauses for at least `Retry-After` (up to an hour), doubles the pause if limits continue, and restarts with one profile at a time. This does not use up an attempt. After twelve pauses without progress, each further profile that hits the limit is marked `FAILED`. If a re-run fails, the earlier recommendation stays unchanged. `recommendationLatencyMs` is the duration of the final attempt and excludes queue time.
 
-## Test and Deploy
+```sh
+npm run recommend:retry -- 42         # one failed or completed profile
+npm run recommend:retry -- --failed   # every failed profile, for example after an outage
+```
 
-Use the built-in continuous integration in GitLab.
+A PDF may have up to 32 pages and a presentation up to 64 slides. Previews of files already in S3 depend on the connection to the bucket, so a large file may take a few seconds to open.
 
-- [ ] [Get started with GitLab CI/CD](https://docs.gitlab.com/ee/ci/quick_start/index.html)
-- [ ] [Analyze your code for known vulnerabilities with Static Application Security Testing (SAST)](https://docs.gitlab.com/ee/user/application_security/sast/)
-- [ ] [Deploy to Kubernetes, Amazon EC2, or Amazon ECS using Auto Deploy](https://docs.gitlab.com/ee/topics/autodevops/requirements.html)
-- [ ] [Use pull-based deployments for improved Kubernetes management](https://docs.gitlab.com/ee/user/clusters/agent/)
-- [ ] [Set up protected environments](https://docs.gitlab.com/ee/ci/environments/protected_environments.html)
+Each profile needs at least two Groq calls, so check the per-minute and per-day limits of your plan before a large batch. `RECOMMENDATION_CONCURRENCY` (default 4) sets how many profiles run at once.
 
-***
+## API
 
-# Editing this README
+All routes need the session cookie or a bearer token. They are also available under `/api/v1`.
 
-When you're ready to make this README your own, just edit this file and use the handy template below (or feel free to structure it however you want - this is just a starting point!). Thanks to [makeareadme.com](https://www.makeareadme.com/) for this template.
+| Method and path | Role | Notes |
+|---|---|---|
+| GET `/api/vendor/openings` | IT_VENDOR | `page`, `limit`, `search`. Open roles in the tenant |
+| GET `/api/vendor/openings/:id` | IT_VENDOR | Details and the caller's own uploads |
+| POST `/api/vendor/openings/:id/profiles/presign` | IT_VENDOR | Signed upload ticket, valid for 5 minutes |
+| POST `/api/vendor/openings/:id/profiles/upload` | IT_VENDOR | Multipart `ticket` and `files`, up to 5 files of 5 MiB |
+| DELETE `/api/vendor/profiles/:id` | IT_VENDOR | Soft delete before a decision |
+| GET `/api/hiring-manager/openings` | HIRING_MANAGER | Own openings only |
+| GET `/api/hiring-manager/openings/:id/profiles` | HIRING_MANAGER | Badge, score, confidence, reason and latency |
+| POST `/api/hiring-manager/profiles/:id/shortlist` or `/reject` | HIRING_MANAGER | Final. A second decision returns 409 |
+| GET `/api/{vendor,hiring-manager}/profiles/:id/preview` | Either | PDF bytes, or slide text with `format=text` |
 
-## Suggestions for a good README
+"Presign" returns a ticket for this API rather than an S3 URL, because the brief rules out direct S3 access from the frontend. The ticket is bound to the vendor, tenant, opening and exact file list, and works once. Objects are stored as `<tenantId>/<openingId>/<timestamp>_<id>_<index>_<filename>`.
 
-Every project is different, so consider which of these sections apply to yours. The sections used in the template are suggestions for most open source projects. Also keep in mind that while a README can be too long and detailed, too long is better than too short. If you think your README is too long, consider utilizing another form of documentation rather than cutting out information.
+Every query is filtered by tenant, and by hiring manager or uploader. Records outside that scope return 404. The existing middleware checks the token and its role. The hiring routes then read role and tenant from the database on each request, so a change applies at once.
 
-## Name
-Choose a self-explaining name for your project.
+### Known risks in the existing sign-in code
 
-## Description
-Let people know what your project can do specifically. Provide context and add a link to any reference visitors might be unfamiliar with. A list of Features or a Background subsection can also be added here. If there are alternatives to your project, this is a good place to list differentiating factors.
+This code was left as provided. Address these points before any public deployment:
 
-## Badges
-On some READMEs, you may see small images that convey metadata, such as whether or not all the tests are passing for the project. You can use Shields to add some to your README. Many services also have instructions for adding a badge.
+- `POST /api/v1/auth/register` lets any caller choose their own role and tenant.
+- Accounts named `user` plus digits, such as `user1`, skip the one-time code.
+- The locked versions of some packages, including Next.js, have published security fixes. Run `npm audit` in both projects.
 
-## Visuals
-Depending on what you are making, it can be a good idea to include screenshots or even a video (you'll frequently see GIFs rather than actual videos). Tools like ttygif can help, but check out Asciinema for a more sophisticated method.
+## Tests
 
-## Installation
-Within a particular ecosystem, there may be a common way of installing things, such as using Yarn, NuGet, or Homebrew. However, consider the possibility that whoever is reading your README is a novice and would like more guidance. Listing specific steps helps remove ambiguity and gets people to using your project as quickly as possible. If it only runs in a specific context like a particular programming language version or operating system or has dependencies that have to be installed manually, also add a Requirements subsection.
+| Command | Covers | Needs |
+|---|---|---|
+| `npm test -- --run` | Scoring boundaries, parsing, agent plans, injection, RBAC, tenant scope, upload rules, 100 in-memory profiles | Nothing |
+| `npm run test:integration` | Register, login, upload, recommend, decide, isolation, retries and lease recovery | Services below |
+| `npm run test:load` | The above, then 100 profiles through HTTP, S3, PostgreSQL and the queue with a P95 check | Services below |
+| `npm run test:quota` | The above, then five profiles against a provider with a slowly refilled quota | Services below |
 
-## Usage
-Use examples liberally, and show the expected output if you can. It's helpful to have inline the smallest example of usage that you can demonstrate, while providing links to more sophisticated examples if they are too long to reasonably include in the README.
+All of these replace Groq with a local stand-in. The last three need PostgreSQL and Keycloak from Compose, and an S3-compatible service on this computer: set `S3_ENDPOINT` to it. They refuse to run against a remote service, so they never touch the AWS bucket. Each run creates its own database schema, Keycloak users and files, and removes them afterwards.
 
-## Support
-Tell people where they can go to for help. It can be any combination of an issue tracker, a chat room, an email address, etc.
+Add `-- --serve` to `test:integration` to keep the API running on port 5000 with simulated recommendations. It prints two test accounts. Press Enter to stop and clean up.
 
-## Roadmap
-If you have ideas for releases in the future, it is a good idea to list them in the README.
+To measure the real provider with synthetic resumes, set `GROQ_API_KEY` in the shell and run one of these. They use provider quota. The second makes at least 200 calls and needs a plan that allows them within a few minutes.
 
-## Contributing
-State if you are open to contributions and what your requirements are for accepting them.
+```sh
+RUN_LIVE_GROQ=1 npm test -- --run tests/recommendation/performance.test.ts        # one profile
+RUN_LIVE_GROQ_PERF=1 npm test -- --run tests/recommendation/performance.test.ts   # 100 profiles
+```
 
-For people who want to make changes to your project, it's helpful to have some documentation on how to get started. Perhaps there is a script that they should run or some environment variables that they need to set. Make these steps explicit. These instructions could also be useful to your future self.
+In PowerShell, set variables first, for example `$env:RUN_LIVE_GROQ = "1"`.
 
-You can also document commands to lint the code or run tests. These steps help to ensure high code quality and reduce the likelihood that the changes inadvertently break something. Having instructions for running tests is especially helpful if it requires external setup, such as starting a Selenium server for testing in a browser.
+## Logs
 
-## Authors and acknowledgment
-Show your appreciation to those who have contributed to the project.
-
-## License
-For open source projects, say how it is licensed.
-
-## Project status
-If you have run out of energy or time for your project, put a note at the top of the README saying that development has slowed down or stopped completely. Someone may choose to fork your project or volunteer to step in as a maintainer or owner, allowing your project to keep going. You can also make an explicit request for maintainers.
+The hiring and recommendation code writes one JSON object per line. `profile.stored` and `profile.store.deferred` report the copies to S3. `recommendation.*` events share a `runId` and `profileId`, and cover the start time, each tool's duration, token usage, the final score and errors. They contain no resume content, file names or credentials.
